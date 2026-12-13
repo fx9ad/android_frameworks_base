@@ -14,6 +14,8 @@
 
 package com.android.systemui;
 
+import com.android.systemui.statusbar.phone.LightBarController;
+
 import static android.view.DisplayCutout.BOUNDS_POSITION_BOTTOM;
 import static android.view.DisplayCutout.BOUNDS_POSITION_LEFT;
 import static android.view.DisplayCutout.BOUNDS_POSITION_LENGTH;
@@ -151,6 +153,7 @@ public class ScreenDecorations implements CoreStartable, Tunable , Dumpable {
     private int mProviderRefreshToken = 0;
     @VisibleForTesting
     protected OverlayWindow[] mOverlays = null;
+    private OverlayWindow[] mCutoutOverlays = null;
     @VisibleForTesting
     ViewGroup mScreenDecorHwcWindow;
     @VisibleForTesting
@@ -174,6 +177,11 @@ public class ScreenDecorations implements CoreStartable, Tunable , Dumpable {
 
     @VisibleForTesting
     protected void showCameraProtection(@NonNull Path protectionPath, @NonNull Rect bounds) {
+        if (Secure.getInt(mContext.getContentResolver(),
+                "front_cam_cutout_protection", 1) == 0) {
+            hideCameraProtection();
+            return;
+        }
         if (mFaceScanningFactory.shouldShowFaceScanningAnim()) {
             DisplayCutoutView overlay = (DisplayCutoutView) getOverlayView(
                     mFaceScanningViewId);
@@ -209,13 +217,30 @@ public class ScreenDecorations implements CoreStartable, Tunable , Dumpable {
             dcv.setProtection(protectionPath, bounds);
             dcv.enableShowProtection(true);
         }
-        if (setProtectionCnt == 0) {
+        if (setProtectionCnt > 0) {
+            if (mCutoutOverlays != null) {
+                for (final OverlayWindow overlay : mCutoutOverlays) {
+                    if (overlay != null) {
+                        overlay.getRootView().setVisibility(View.VISIBLE);
+                    }
+                }
+            }
+            LightBarController.setCutoutProtectionActive(true);
+        } else {
             mLogger.cutoutViewNotInitialized();
         }
     }
 
     @VisibleForTesting
     protected void hideCameraProtection() {
+        LightBarController.setCutoutProtectionActive(false);
+        if (mCutoutOverlays != null && !shouldDrawCutout(mContext)) {
+            for (final OverlayWindow overlay : mCutoutOverlays) {
+                if (overlay != null) {
+                    overlay.getRootView().setVisibility(View.GONE);
+                }
+            }
+        }
         FaceScanningOverlay faceScanningOverlay =
                 (FaceScanningOverlay) getOverlayView(mFaceScanningViewId);
         if (faceScanningOverlay != null) {
@@ -370,7 +395,6 @@ public class ScreenDecorations implements CoreStartable, Tunable , Dumpable {
         decorProviders.addAll(mFaceScanningFactory.getProviders());
         if (!hasHwLayer) {
             decorProviders.addAll(mRoundedCornerFactory.getProviders());
-            decorProviders.addAll(mCutoutFactory.getProviders());
         }
         return decorProviders;
     }
@@ -428,7 +452,7 @@ public class ScreenDecorations implements CoreStartable, Tunable , Dumpable {
                 mContext.getDisplay().getDisplayInfo(mDisplayInfo);
                 final int newRotation = mDisplayInfo.rotation;
                 final Display.Mode newDisplayMode = mDisplayInfo.getMode();
-                if ((mOverlays != null || mScreenDecorHwcWindow != null)
+                if ((mOverlays != null || mCutoutOverlays != null || mScreenDecorHwcWindow != null)
                         && (mRotation != newRotation
                         || displayModeChanged(mDisplayMode, newDisplayMode))) {
                     // We cannot immediately update the orientation. Otherwise
@@ -454,6 +478,17 @@ public class ScreenDecorations implements CoreStartable, Tunable , Dumpable {
                         for (int i = 0; i < BOUNDS_POSITION_LENGTH; i++) {
                             if (mOverlays[i] != null) {
                                 final ViewGroup overlayView = mOverlays[i].getRootView();
+                                overlayView.getViewTreeObserver().addOnPreDrawListener(
+                                        new RestartingPreDrawListener(
+                                                overlayView, i, newRotation, newDisplayMode));
+                            }
+                        }
+                    }
+
+                    if (mCutoutOverlays != null) {
+                        for (int i = 0; i < BOUNDS_POSITION_LENGTH; i++) {
+                            if (mCutoutOverlays[i] != null) {
+                                final ViewGroup overlayView = mCutoutOverlays[i].getRootView();
                                 overlayView.getViewTreeObserver().addOnPreDrawListener(
                                         new RestartingPreDrawListener(
                                                 overlayView, i, newRotation, newDisplayMode));
@@ -501,17 +536,26 @@ public class ScreenDecorations implements CoreStartable, Tunable , Dumpable {
     @VisibleForTesting
     @Nullable
     View getOverlayView(@IdRes int id) {
-        if (mOverlays == null) {
-            return null;
-        }
-
-        for (final OverlayWindow overlay : mOverlays) {
-            if (overlay == null) {
-                continue;
+        if (mOverlays != null) {
+            for (final OverlayWindow overlay : mOverlays) {
+                if (overlay == null) {
+                    continue;
+                }
+                final View view = overlay.getView(id);
+                if (view != null) {
+                    return view;
+                }
             }
-            final View view = overlay.getView(id);
-            if (view != null) {
-                return view;
+        }
+        if (mCutoutOverlays != null) {
+            for (final OverlayWindow overlay : mCutoutOverlays) {
+                if (overlay == null) {
+                    continue;
+                }
+                final View view = overlay.getView(id);
+                if (view != null) {
+                    return view;
+                }
             }
         }
         return null;
@@ -531,16 +575,19 @@ public class ScreenDecorations implements CoreStartable, Tunable , Dumpable {
     }
 
     private void removeOverlayView(@IdRes int id) {
-        if (mOverlays == null) {
-            return;
-        }
-
-        for (final OverlayWindow overlay : mOverlays) {
-            if (overlay == null) {
-                continue;
+        if (mOverlays != null) {
+            for (final OverlayWindow overlay : mOverlays) {
+                if (overlay != null) {
+                    overlay.removeView(id);
+                }
             }
-
-            overlay.removeView(id);
+        }
+        if (mCutoutOverlays != null) {
+            for (final OverlayWindow overlay : mCutoutOverlays) {
+                if (overlay != null) {
+                    overlay.removeView(id);
+                }
+            }
         }
     }
 
@@ -579,6 +626,26 @@ public class ScreenDecorations implements CoreStartable, Tunable , Dumpable {
                 }
             }
 
+            if (mHwcScreenDecorationSupport == null && shouldDrawCutout()) {
+                List<DecorProvider> cutoutProviders = new ArrayList<>(mCutoutFactory.getProviders());
+                boolean[] hasCreatedCutoutOverlay = new boolean[BOUNDS_POSITION_LENGTH];
+                Integer cutoutBound;
+                while ((cutoutBound = DecorProviderKt.getProperBound(cutoutProviders)) != null) {
+                    hasCreatedCutoutOverlay[cutoutBound] = true;
+                    Pair<List<DecorProvider>, List<DecorProvider>> pair =
+                            DecorProviderKt.partitionAlignedBound(cutoutProviders, cutoutBound);
+                    cutoutProviders = pair.getSecond();
+                    createCutoutOverlay(cutoutBound, pair.getFirst());
+                }
+                for (int i = 0; i < BOUNDS_POSITION_LENGTH; i++) {
+                    if (!hasCreatedCutoutOverlay[i]) {
+                        removeCutoutOverlay(i);
+                    }
+                }
+            } else {
+                removeAllCutoutOverlays();
+            }
+
             if (shouldOptimizeVisibility) {
                 mDotViewController.setShowingListener(mPrivacyDotShowingListener);
             } else {
@@ -598,7 +665,7 @@ public class ScreenDecorations implements CoreStartable, Tunable , Dumpable {
             removeHwcOverlay();
         }
 
-        if (hasOverlays() || hasHwcOverlay()) {
+        if (hasOverlays() || hasCutoutOverlays() || hasHwcOverlay()) {
             if (mIsRegistered) {
                 return;
             }
@@ -663,7 +730,74 @@ public class ScreenDecorations implements CoreStartable, Tunable , Dumpable {
         return false;
     }
 
+    private boolean hasCutoutOverlays() {
+        if (mCutoutOverlays == null) {
+            return false;
+        }
+        for (int i = 0; i < BOUNDS_POSITION_LENGTH; i++) {
+            if (mCutoutOverlays[i] != null) {
+                return true;
+            }
+        }
+        mCutoutOverlays = null;
+        return false;
+    }
+
+    private void removeAllCutoutOverlays() {
+        LightBarController.setCutoutProtectionActive(false);
+        if (mCutoutOverlays == null) {
+            return;
+        }
+        for (int i = 0; i < BOUNDS_POSITION_LENGTH; i++) {
+            if (mCutoutOverlays[i] != null) {
+                removeCutoutOverlay(i);
+            }
+        }
+        mCutoutOverlays = null;
+    }
+
+    private void removeCutoutOverlay(@BoundsPosition int pos) {
+        if (mCutoutOverlays == null || mCutoutOverlays[pos] == null) {
+            return;
+        }
+        mWindowManager.removeViewImmediate(mCutoutOverlays[pos].getRootView());
+        mCutoutOverlays[pos] = null;
+    }
+
+    private void createCutoutOverlay(
+            @BoundsPosition int pos,
+            @NonNull List<DecorProvider> decorProviders) {
+        if (mCutoutOverlays == null) {
+            mCutoutOverlays = new OverlayWindow[BOUNDS_POSITION_LENGTH];
+        }
+        if (mCutoutOverlays[pos] != null) {
+            initOverlay(mCutoutOverlays[pos], decorProviders, false);
+            return;
+        }
+        mCutoutOverlays[pos] = new OverlayWindow(mContext);
+        initOverlay(mCutoutOverlays[pos], decorProviders, false);
+        final ViewGroup overlayView = mCutoutOverlays[pos].getRootView();
+        overlayView.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+        overlayView.setForceDarkAllowed(false);
+        overlayView.setVisibility(shouldDrawCutout(mContext) ? View.VISIBLE : View.GONE);
+        mWindowManager.addView(overlayView, getCutoutWindowLayoutParams(pos));
+        overlayView.getRootView().getViewTreeObserver().addOnPreDrawListener(
+                new ValidatingPreDrawListener(overlayView.getRootView()));
+    }
+
+    private WindowManager.LayoutParams getCutoutWindowLayoutParams(@BoundsPosition int pos) {
+        final WindowManager.LayoutParams lp = getWindowLayoutBaseParams();
+        lp.type = WindowManager.LayoutParams.TYPE_SYSTEM_ALERT;
+        lp.privateFlags &= ~WindowManager.LayoutParams.PRIVATE_FLAG_IS_ROUNDED_CORNERS_OVERLAY;
+        lp.width = getWidthLayoutParamByPos(pos);
+        lp.height = getHeightLayoutParamByPos(pos);
+        lp.setTitle("ScreenDecorCutout" + (pos == BOUNDS_POSITION_TOP ? "" : getWindowTitleByPos(pos)));
+        lp.gravity = getOverlayWindowGravity(pos);
+        return lp;
+    }
+
     private void removeAllOverlays() {
+        removeAllCutoutOverlays();
         if (mOverlays == null) {
             return;
         }
@@ -983,7 +1117,7 @@ public class ScreenDecorations implements CoreStartable, Tunable , Dumpable {
             updateConfiguration();
             if (DEBUG) Log.i(TAG, "onConfigChanged from rot " + oldRotation + " to " + mRotation);
             setupDecorations();
-            if (mOverlays != null) {
+            if (mOverlays != null || mCutoutOverlays != null) {
                 // Updating the layout params ensures that ViewRootImpl will call relayoutWindow(),
                 // which ensures that the forced seamless rotation will end, even if we updated
                 // the rotation before window manager was ready (and was still waiting for sending
@@ -1117,16 +1251,27 @@ public class ScreenDecorations implements CoreStartable, Tunable , Dumpable {
 
     @VisibleForTesting
     void updateOverlayProviderViews(@Nullable Integer[] filterIds) {
-        if (mOverlays == null) {
+        if (mOverlays == null && mCutoutOverlays == null) {
             return;
         }
         ++mProviderRefreshToken;
-        for (final OverlayWindow overlay: mOverlays) {
-            if (overlay == null) {
-                continue;
+        if (mOverlays != null) {
+            for (final OverlayWindow overlay: mOverlays) {
+                if (overlay == null) {
+                    continue;
+                }
+                overlay.onReloadResAndMeasure(filterIds, mProviderRefreshToken, mRotation, mTintColor,
+                        mDisplayUniqueId);
             }
-            overlay.onReloadResAndMeasure(filterIds, mProviderRefreshToken, mRotation, mTintColor,
-                    mDisplayUniqueId);
+        }
+        if (mCutoutOverlays != null) {
+            for (final OverlayWindow overlay: mCutoutOverlays) {
+                if (overlay == null) {
+                    continue;
+                }
+                overlay.onReloadResAndMeasure(filterIds, mProviderRefreshToken, mRotation, mTintColor,
+                        mDisplayUniqueId);
+            }
         }
     }
 
@@ -1144,6 +1289,15 @@ public class ScreenDecorations implements CoreStartable, Tunable , Dumpable {
                 }
                 mWindowManager.updateViewLayout(
                         mOverlays[i].getRootView(), getWindowLayoutParams(i));
+            }
+        }
+        if (mCutoutOverlays != null) {
+            for (int i = 0; i < BOUNDS_POSITION_LENGTH; i++) {
+                if (mCutoutOverlays[i] == null) {
+                    continue;
+                }
+                mWindowManager.updateViewLayout(
+                        mCutoutOverlays[i].getRootView(), getCutoutWindowLayoutParams(i));
             }
         }
         Trace.endSection();
@@ -1266,7 +1420,7 @@ public class ScreenDecorations implements CoreStartable, Tunable , Dumpable {
             mBoundingRect.setEmpty();
             cutoutPath.reset();
             int newVisible;
-            if (shouldDrawCutout(getContext()) && hasCutout()) {
+            if ((shouldDrawCutout(getContext()) || showProtection) && hasCutout()) {
                 mBounds.addAll(displayInfo.displayCutout.getBoundingRects());
                 localBounds(mBoundingRect);
                 updateGravity();
@@ -1278,6 +1432,14 @@ public class ScreenDecorations implements CoreStartable, Tunable , Dumpable {
             }
             if (updateVisOnUpdateCutout() && newVisible != getVisibility()) {
                 setVisibility(newVisible);
+            }
+        }
+
+        @Override
+        public void enableShowProtection(boolean show) {
+            super.enableShowProtection(show);
+            if (!shouldDrawCutout(getContext())) {
+                updateCutout();
             }
         }
 

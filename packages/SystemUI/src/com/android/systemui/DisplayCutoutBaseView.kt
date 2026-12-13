@@ -132,14 +132,18 @@ open class DisplayCutoutBaseView : View, RegionInterceptableView {
     @VisibleForTesting(otherwise = VisibleForTesting.PROTECTED)
     public override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (!shouldDrawCutout) {
+        if (!shouldDrawCutout && !showProtection &&
+            cameraProtectionProgress <= HIDDEN_CAMERA_PROTECTION_SCALE
+        ) {
             return
         }
         canvas.save()
         getLocationOnScreen(location)
         canvas.translate(-location[0].toFloat(), -location[1].toFloat())
 
-        drawCutouts(canvas)
+        if (shouldDrawCutout) {
+            drawCutouts(canvas)
+        }
         drawCutoutProtection(canvas)
         canvas.restore()
     }
@@ -184,10 +188,12 @@ open class DisplayCutoutBaseView : View, RegionInterceptableView {
         if (cameraProtectionProgress > HIDDEN_CAMERA_PROTECTION_SCALE &&
             !protectionRect.isEmpty
         ) {
-            canvas.scale(
-                cameraProtectionProgress, cameraProtectionProgress, protectionRect.centerX(),
-                protectionRect.centerY()
-            )
+            if (shouldDrawCutout) {
+                canvas.scale(
+                    cameraProtectionProgress, cameraProtectionProgress, protectionRect.centerX(),
+                    protectionRect.centerY()
+                )
+            }
             canvas.drawPath(protectionPath, paint)
         }
     }
@@ -213,6 +219,14 @@ open class DisplayCutoutBaseView : View, RegionInterceptableView {
         }
         showProtection = show
         updateProtectionBoundingPath()
+        if (!shouldDrawCutout) {
+            cameraProtectionAnimator?.cancel()
+            cameraProtectionAnimator = null
+            cameraProtectionProgress = if (showProtection) 1.0f else HIDDEN_CAMERA_PROTECTION_SCALE
+            requestLayout()
+            invalidate()
+            return
+        }
         // Delay the relayout until the end of the animation when hiding the cutout,
         // otherwise we'd clip it.
         if (showProtection) {

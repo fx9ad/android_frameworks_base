@@ -41,7 +41,11 @@ import com.android.systemui.settings.DisplayTracker;
 import com.android.systemui.statusbar.policy.BatteryController;
 
 import java.io.PrintWriter;
+import android.os.Handler;
+import android.os.Looper;
+
 import java.util.ArrayList;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import javax.inject.Inject;
 
@@ -62,6 +66,23 @@ public class LightBarController implements BatteryController.BatteryStateChangeC
     private AppearanceRegion[] mAppearanceRegions = new AppearanceRegion[0];
     private int mStatusBarMode;
     private int mNavigationBarMode;
+
+    private static volatile boolean sCutoutProtectionActive;
+    private static final CopyOnWriteArrayList<LightBarController> sInstances =
+            new CopyOnWriteArrayList<>();
+    private static final Handler sMainHandler = new Handler(Looper.getMainLooper());
+
+    public static void setCutoutProtectionActive(boolean active) {
+        if (sCutoutProtectionActive == active) {
+            return;
+        }
+        sCutoutProtectionActive = active;
+        sMainHandler.post(() -> {
+            for (LightBarController controller : sInstances) {
+                controller.reevaluate();
+            }
+        });
+    }
     private int mNavigationMode;
     private final int mDarkIconColor;
     private final int mLightIconColor;
@@ -96,6 +117,7 @@ public class LightBarController implements BatteryController.BatteryStateChangeC
             NavigationModeController navModeController,
             DumpManager dumpManager,
             DisplayTracker displayTracker) {
+        sInstances.add(this);
         mDarkIconColor = ctx.getColor(R.color.dark_mode_icon_color_single_tone);
         mLightIconColor = ctx.getColor(R.color.light_mode_icon_color_single_tone);
         mStatusBarIconController = (SysuiDarkIconDispatcher) darkIconDispatcher;
@@ -227,6 +249,11 @@ public class LightBarController implements BatteryController.BatteryStateChangeC
     }
 
     private void updateStatus() {
+        if (sCutoutProtectionActive) {
+            mStatusBarIconController.getTransitionsController().setIconsDark(
+                    false, animateChange());
+            return;
+        }
         final int numStacks = mAppearanceRegions.length;
         final ArrayList<Rect> lightBarBounds = new ArrayList<>();
 

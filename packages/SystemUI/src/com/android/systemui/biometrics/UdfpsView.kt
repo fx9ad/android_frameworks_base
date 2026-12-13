@@ -62,6 +62,7 @@ class UdfpsView(
         }
 
     private var ghbmView: UdfpsSurfaceView? = null
+    var frameworkDimmingCallback: ((Boolean) -> Unit)? = null
 
     /** View controller (can be different for enrollment, BiometricPrompt, Keyguard, etc.). */
     var animationViewController: UdfpsAnimationViewController<*>? = null
@@ -153,8 +154,13 @@ class UdfpsView(
             !(animationViewController?.shouldPauseAuth() ?: false)
     }
 
+    fun prepareDimming() {
+        frameworkDimmingCallback?.invoke(true)
+    }
+
     fun configureDisplay(onDisplayConfigured: Runnable) {
         isDisplayConfigured = true
+        frameworkDimmingCallback?.invoke(true)
         animationViewController?.onDisplayConfiguring()
         val gView = ghbmView
         if (gView != null) {
@@ -185,5 +191,6 @@ class UdfpsView(
             view.visibility = INVISIBLE
         }
         mUdfpsDisplayMode?.disable(null /* onDisabled */)
+        frameworkDimmingCallback?.invoke(false)
     }
 }

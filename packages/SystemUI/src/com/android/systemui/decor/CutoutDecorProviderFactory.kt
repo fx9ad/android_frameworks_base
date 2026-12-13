@@ -34,7 +34,8 @@ class CutoutDecorProviderFactory constructor(
             display?.getDisplayInfo(displayInfo) ?: run {
                 Log.w(TAG, "display is null, can't update displayInfo")
             }
-            return DisplayCutout.getFillBuiltInDisplayCutout(res, displayInfo.uniqueId)
+            return DisplayCutout.getFillBuiltInDisplayCutout(res, displayInfo.uniqueId) ||
+                res.getBoolean(com.android.systemui.R.bool.config_enableDisplayCutoutProtection)
         }
 
     override val providers: List<DecorProvider>

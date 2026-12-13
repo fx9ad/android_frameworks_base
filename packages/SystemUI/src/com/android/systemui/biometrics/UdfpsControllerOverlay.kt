@@ -40,6 +40,11 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.View
 import android.view.WindowManager
+import android.graphics.Color
+import android.hardware.display.DisplayManager
+import android.os.Handler
+import android.os.Looper
+import android.util.MathUtils
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityManager.TouchExplorationStateChangeListener
 import androidx.annotation.LayoutRes
@@ -110,6 +115,129 @@ class UdfpsControllerOverlay @JvmOverloads constructor(
 
     private var overlayTouchListener: TouchExplorationStateChangeListener? = null
 
+    private var dimOverlayView: View? = null
+    private val dimHandler = Handler(Looper.getMainLooper())
+    private val unDimRunnable = Runnable { dimOverlayView?.visibility = View.INVISIBLE }
+    private val frameworkDimmingEnabled: Boolean =
+        context.resources.getBoolean(R.bool.config_udfpsFrameworkDimming)
+    private val dimmingDisableDelay: Int =
+        context.resources.getInteger(R.integer.config_udfpsDimmingDisableDelay)
+    private val brightnessAlphaLut: List<Pair<Int, Int>> =
+        context.resources.getStringArray(R.array.config_udfpsDimmingBrightnessAlphaArray)
+            .mapNotNull { entry ->
+                val parts = entry.split(",")
+                if (parts.size == 2) parts[0].trim().toIntOrNull()?.let { b ->
+                    parts[1].trim().toIntOrNull()?.let { a -> b to a }
+                } else null
+            }.sortedBy { it.first }
+
+    private val dimLayoutParams = WindowManager.LayoutParams(
+        WindowManager.LayoutParams.MATCH_PARENT,
+        WindowManager.LayoutParams.MATCH_PARENT,
+        WindowManager.LayoutParams.TYPE_DISPLAY_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+        PixelFormat.TRANSLUCENT
+    ).apply {
+        title = "UdfpsDimLayer"
+        fitInsetsTypes = 0
+        layoutInDisplayCutoutMode =
+            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        privateFlags = WindowManager.LayoutParams.PRIVATE_FLAG_TRUSTED_OVERLAY
+        accessibilityTitle = " "
+    }
+
+    private fun getBrightnessDimAlpha(): Float {
+        if (brightnessAlphaLut.isEmpty()) return 0f
+        val dm = context.getSystemService(DisplayManager::class.java)
+        val rawFloat = try {
+            dm?.getBrightness(context.displayId) ?: -1f
+        } catch (e: SecurityException) {
+            -1f
+        }
+        val bFloat = if (rawFloat in 0f..1f) rawFloat else {
+            Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128) / 255f
+        }
+        val bByte = (bFloat.coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255)
+        val b = if (bByte == 0) 6 else {
+            val lcd = maxOf(6, (bByte - 1) * 2046 / 254 + 1)
+            val remap = arrayOf(
+                0 to 0, 6 to 107, 10 to 213, 15 to 300, 20 to 379,
+                30 to 507, 50 to 738, 100 to 1008, 200 to 1245, 300 to 1382,
+                500 to 1556, 750 to 1692, 1024 to 1801, 1500 to 1934, 2047 to 2047
+            )
+            var hw = 2047
+            for (k in 1 until remap.size) {
+                val (x0, y0) = remap[k - 1]
+                val (x1, y1) = remap[k]
+                if (lcd <= x1) {
+                    hw = (y0 + (y1 - y0).toFloat() * (lcd - x0) / (x1 - x0)).toInt()
+                    break
+                }
+            }
+            (hw * 255f / 2047f).toInt().coerceIn(0, 255)
+        }
+        if (b <= brightnessAlphaLut.first().first) return brightnessAlphaLut.first().second / 255f
+        if (b >= brightnessAlphaLut.last().first) return brightnessAlphaLut.last().second / 255f
+        for (i in 1 until brightnessAlphaLut.size) {
+            val (x0, y0) = brightnessAlphaLut[i - 1]
+            val (x1, y1) = brightnessAlphaLut[i]
+            if (b <= x1) {
+                val t = if (x1 == x0) 0f else (b - x0).toFloat() / (x1 - x0).toFloat()
+                return MathUtils.lerp(y0.toFloat(), y1.toFloat(), t) / 255f
+            }
+        }
+        return brightnessAlphaLut.last().second / 255f
+    }
+
+    private fun setFrameworkDimming(enabled: Boolean) {
+        if (!frameworkDimmingEnabled) return
+        val dv = dimOverlayView ?: return
+        dimHandler.removeCallbacks(unDimRunnable)
+        if (enabled) {
+            dv.alpha = getBrightnessDimAlpha()
+            dv.visibility = View.VISIBLE
+        } else {
+            if (dimmingDisableDelay > 0) {
+                dimHandler.postDelayed(unDimRunnable, dimmingDisableDelay.toLong())
+            } else {
+                dv.visibility = View.INVISIBLE
+            }
+        }
+    }
+
+    private fun addDimOverlayView() {
+        if (!frameworkDimmingEnabled || dimOverlayView != null) return
+        val dv = View(context).apply {
+            setBackgroundColor(Color.BLACK)
+            visibility = View.INVISIBLE
+        }
+        windowManager.addView(dv, dimLayoutParams)
+        dimOverlayView = dv
+    }
+
+    private fun safeRemoveView(dv: View) {
+        try {
+            windowManager.removeViewImmediate(dv)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "removeDimOverlayView failed", e)
+        }
+    }
+
+    private fun removeDimOverlayView() {
+        dimHandler.removeCallbacks(unDimRunnable)
+        val dv = dimOverlayView ?: return
+        dimOverlayView = null
+        if (dv.visibility == View.VISIBLE && dimmingDisableDelay > 0) {
+            dimHandler.postDelayed({ safeRemoveView(dv) }, dimmingDisableDelay.toLong())
+        } else {
+            safeRemoveView(dv)
+        }
+    }
+
     private val coreLayoutParams = WindowManager.LayoutParams(
         WindowManager.LayoutParams.TYPE_DISPLAY_OVERLAY,
         0 /* flags set in computeLayoutParams() */,
@@ -120,7 +248,8 @@ class UdfpsControllerOverlay @JvmOverloads constructor(
         gravity = android.view.Gravity.TOP or android.view.Gravity.LEFT
         layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         flags = (Utils.FINGERPRINT_OVERLAY_LAYOUT_PARAM_FLAGS or
-                WindowManager.LayoutParams.FLAG_SPLIT_TOUCH)
+                WindowManager.LayoutParams.FLAG_SPLIT_TOUCH or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS)
         privateFlags = WindowManager.LayoutParams.PRIVATE_FLAG_TRUSTED_OVERLAY
         // Avoid announcing window title.
         accessibilityTitle = " "
@@ -170,11 +299,13 @@ class UdfpsControllerOverlay @JvmOverloads constructor(
             overlayParams = params
             sensorBounds = Rect(params.sensorBounds)
             try {
+                addDimOverlayView()
                 overlayView = (inflater.inflate(
                     R.layout.udfps_view, null, false
                 ) as UdfpsView).apply {
                     overlayParams = params
                     setUdfpsDisplayModeProvider(udfpsDisplayModeProvider)
+                    frameworkDimmingCallback = { enabled -> setFrameworkDimming(enabled) }
                     val animation = inflateUdfpsAnimation(this, controller)
                     if (animation != null) {
                         animation.init()
@@ -310,6 +441,7 @@ class UdfpsControllerOverlay @JvmOverloads constructor(
                 accessibilityManager.removeTouchExplorationStateChangeListener(it)
             }
         }
+        removeDimOverlayView()
         overlayView = null
         overlayTouchListener = null
 
