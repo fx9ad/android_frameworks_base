@@ -160,7 +160,6 @@ class UdfpsView(
 
     fun configureDisplay(onDisplayConfigured: Runnable) {
         isDisplayConfigured = true
-        frameworkDimmingCallback?.invoke(true)
         animationViewController?.onDisplayConfiguring()
         val gView = ghbmView
         if (gView != null) {
